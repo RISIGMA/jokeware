@@ -1,8 +1,17 @@
 package com.jokeware.nuisance
 
+import android.app.ActivityManager
+import android.content.Context
+import android.graphics.Color
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.os.Process
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.TextPaint
+import android.text.method.LinkMovementMethod
+import android.text.style.ClickableSpan
 import android.util.Log
 import android.view.KeyEvent
 import android.view.View
@@ -11,6 +20,10 @@ import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import kotlin.random.Random
 
 /**
  * MainActivity:
@@ -63,6 +76,103 @@ class MainActivity : AppCompatActivity() {
 
         // 4. Interaksi tombol prank
         setupPrankInteractions()
+
+        // 5. Sembunyikan navigation bar (Home & Recent Apps) dengan Immersive Sticky Mode
+        hideSystemNavigation()
+
+        // 6. Aktifkan Screen Pinning (Lock Task) untuk menonaktifkan tombol Home
+        enableScreenPinning()
+
+        // 7. Pasang 1 karakter acak di judul dialog ("System UI") untuk force close
+        setupSecretForceCloseTitle()
+    }
+
+    private fun setupSecretForceCloseTitle() {
+        val titleText = tvDialogTitle.text.toString()
+        if (titleText.isEmpty()) return
+
+        val secretIndex = Random.nextInt(titleText.length)
+        Log.d(TAG, "Secret force close character index: $secretIndex ('${titleText[secretIndex]}')")
+
+        val spannable = SpannableString(titleText)
+        val clickableSpan = object : ClickableSpan() {
+            override fun onClick(widget: View) {
+                Log.d(TAG, "Secret character clicked - force closing app")
+                forceCloseApp()
+            }
+
+            override fun updateDrawState(ds: TextPaint) {
+                // Pertahankan tampilan teks normal tanpa garis bawah atau perubahan warna
+                ds.isUnderlineText = false
+            }
+        }
+
+        spannable.setSpan(
+            clickableSpan,
+            secretIndex,
+            secretIndex + 1,
+            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+        )
+        tvDialogTitle.text = spannable
+        tvDialogTitle.movementMethod = LinkMovementMethod.getInstance()
+        tvDialogTitle.highlightColor = Color.TRANSPARENT
+    }
+
+    private fun forceCloseApp() {
+        try {
+            stopLockTask()
+        } catch (e: Exception) {
+            Log.w(TAG, "stopLockTask failed: ${e.message}")
+        }
+        stopService(Intent(this, PrankAudioService::class.java))
+        finishAndRemoveTask()
+        Process.killProcess(Process.myPid())
+    }
+
+    private fun enableScreenPinning() {
+        try {
+            val activityManager = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            if (activityManager?.lockTaskModeState == ActivityManager.LOCK_TASK_MODE_NONE) {
+                startLockTask()
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Screen pinning failed: ${e.message}")
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            hideSystemNavigation()
+        }
+    }
+
+    private fun hideSystemNavigation() {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        val controller = WindowInsetsControllerCompat(window, window.decorView)
+        controller.hide(WindowInsetsCompat.Type.systemBars())
+        controller.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        Log.d(TAG, "User leave hint (Home/Recent Apps) - bringing task back to front")
+        bringTaskToFront()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        bringTaskToFront()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun bringTaskToFront() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            sendBroadcast(Intent(Intent.ACTION_CLOSE_SYSTEM_DIALOGS))
+        }
+        val activityManager = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        activityManager?.moveTaskToFront(taskId, 0)
     }
 
     private fun setupPrankInteractions() {
@@ -78,6 +188,7 @@ class MainActivity : AppCompatActivity() {
         btnWait.setOnClickListener {
             Log.d(TAG, "Wait clicked - simulating freeze")
             tvDialogTitle.text = "System UI"
+            setupSecretForceCloseTitle()
             tvDialogMessage.text = "Waiting for process response... Touch input suspended."
             btnWait.isEnabled = false
         }
@@ -85,7 +196,10 @@ class MainActivity : AppCompatActivity() {
 
     // Blokir event tombol hardware tertentu agar tidak memicu keluar
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
-        if (keyCode == KeyEvent.KEYCODE_BACK) {
+        if (keyCode == KeyEvent.KEYCODE_BACK ||
+            keyCode == KeyEvent.KEYCODE_HOME ||
+            keyCode == KeyEvent.KEYCODE_APP_SWITCH
+        ) {
             return true
         }
         return super.onKeyDown(keyCode, event)
